@@ -139,7 +139,7 @@ app.post('/api/admin/login', (req, res) => {
   if (p !== process.env.ADMIN_PASSWORD) {
     info.count += 1;
     if (info.count >= 3) {
-      const lockMinutes = 10 * info.lockMultiplier;
+      const lockMinutes = 0.25 * info.lockMultiplier;
       info.lockUntil = Date.now() + lockMinutes * 60 * 1000;
       info.lockMultiplier *= 2;
       loginAttempts.set(ip, info);
