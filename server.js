@@ -27,8 +27,6 @@ app.use(session({
   }
 }));
 
-let boundAdminIp = null;
-
 function clientIp(req) {
   let ip = String(req.ip || req.socket.remoteAddress || '').trim();
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
@@ -38,19 +36,15 @@ function clientIp(req) {
 
 function allowedIp(req) {
   const ip = clientIp(req);
+
   const envList = String(process.env.ADMIN_IP || '')
     .split(',')
     .map(x => x.trim())
     .filter(Boolean)
-    .map(x => x.startsWith('::ffff:') ? x.slice(7) : (x === '::1' ? '127.0.0.1' : x));
+    .map(x => x.startsWith('::ffff:') ? x.slice(7) : x);
 
-  if (envList.length > 0) {
-    return envList.includes(ip);
-  }
-  if (boundAdminIp) {
-    return boundAdminIp === ip;
-  }
-  return true;
+  return envList.length > 0 && envList.includes(ip);
+}
 }
 
 function readConfig() {
