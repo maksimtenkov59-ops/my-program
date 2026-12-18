@@ -79,28 +79,88 @@ app.get('/api/config', (req, res) => {
   });
 });
 
-// Шаг 1: проверка доступа по IP перед показом формы пароля
-app.get('/api/admin/access', (req, res) => {
-  if (!allowedIp(req)) {
-    return res.status(403).json({ allowed: false, message: 'Доступ разрешён только с привязанного IP.' });
+const loginAttempts = new Map();
+
+function getAttemptInfo(ip) {
+  const info = loginAttempts.get(ip) || { count: 0, lockUntil: 0, lockMultiplier: 1 };
+  if (info.lockUntil && Date.now() >= info.lockUntil) {
+    info.lockUntil = 0;
+    info.count = 0;
+    loginAttempts.set(ip, info);
   }
-  return res.json({ allowed: true });
+  return info;
+}
+
+// Шаг 1: проверка доступа по IP и статуса блокировки перед показом формы пароля
+app.get('/api/admin/access', (req, res) => {
+  const ip = clientIp(req);
+  if (!allowedIp(req)) {
+    return res.status(403).json({
+      ok: false,
+      allowed: false,
+      ip,
+      message: `Доступ запрещён для IP ${ip}.`
+    });
+  }
+  const info = getAttemptInfo(ip);
+  if (info.lockUntil > Date.now()) {
+    const minsLeft = Math.ceil((info.lockUntil - Date.now()) / 60000);
+    return res.status(429).json({
+      ok: false,
+      allowed: false,
+      ip,
+      message: `Слишком много неверных попыток. Повторите через ${minsLeft} мин.`
+    });
+  }
+  return res.json({
+    ok: true,
+    allowed: true,
+    ip,
+    bound: Boolean(boundAdminIp || process.env.ADMIN_IP)
+  });
 });
 
-// Шаг 2: проверка пароля и автоматическая привязка текущего IP
+// Шаг 2: проверка пароля, защита от подбора (3 попытки -> блок на 10+ мин) и привязка IP
 app.post('/api/admin/login', (req, res) => {
+  const ip = clientIp(req);
   if (!allowedIp(req)) {
     return res.status(403).json({ error: 'IP_NOT_ALLOWED' });
   }
+
+  const info = getAttemptInfo(ip);
+  if (info.lockUntil > Date.now()) {
+    const minsLeft = Math.ceil((info.lockUntil - Date.now()) / 60000);
+    return res.status(429).json({
+      error: `Доступ заблокирован на ${minsLeft} мин. из-за неверных попыток.`
+    });
+  }
+
   const p = String((req.body && req.body.password) || '');
   if (p !== process.env.ADMIN_PASSWORD) {
-    return res.status(401).json({ error: 'Invalid password' });
+    info.count += 1;
+    if (info.count >= 3) {
+      const lockMinutes = 10 * info.lockMultiplier;
+      info.lockUntil = Date.now() + lockMinutes * 60 * 1000;
+      info.lockMultiplier *= 2;
+      loginAttempts.set(ip, info);
+      return res.status(429).json({
+        error: `3 неверные попытки. Вход заблокирован на ${lockMinutes} мин.`
+      });
+    }
+    loginAttempts.set(ip, info);
+    const left = 3 - info.count;
+    return res.status(401).json({
+      error: `Неверный пароль. Осталось попыток: ${left}`
+    });
   }
+
+  // Успешный вход: сбрасываем счётчик ошибок и привязываем IP
+  loginAttempts.delete(ip);
   if (!process.env.ADMIN_IP) {
-    boundAdminIp = clientIp(req);
+    boundAdminIp = ip;
   }
   req.session.admin = true;
-  return res.json({ ok: true, ip: clientIp(req) });
+  return res.json({ ok: true, ip });
 });
 
 app.post('/api/admin/logout', (req, res) => {
