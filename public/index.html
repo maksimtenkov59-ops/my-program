@@ -354,9 +354,26 @@ async function verifyAdminIp(){
 $('adminOpen').onclick=()=>{$('adminModal').classList.add('open');$('adminModal').setAttribute('aria-hidden','false');verifyAdminIp()};
 $('adminLogin').onsubmit=async e=>{
  e.preventDefault();$('adminMessage').textContent='Проверяем пароль…';
- try{const r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:$('adminPassword').value})});if(!r.ok)throw new Error('Неверный пароль');isAdmin=true;showAdminPanel(true);$('adminMessage').textContent='';
-  $('linkTelegram').value=serverConfig.socials.telegram||'';$('linkVk').value=serverConfig.socials.vk||'';$('linkYoutube').value=serverConfig.socials.youtube||'';render();
- }catch(err){$('adminMessage').textContent='Не удалось войти. Проверь пароль или открой сайт через сервер.';}
+try {
+  const r = await fetch('/api/admin/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: $('adminPassword').value })
+  });
+  const data = await r.json();
+  if (!r.ok) {
+    throw new Error(data.error || 'Ошибка входа');
+  }
+  isAdmin = true;
+  showAdminPanel(true);
+  $('adminMessage').textContent = '';
+  $('linkTelegram').value = serverConfig.socials.telegram || '';
+  $('linkVk').value = serverConfig.socials.vk || '';
+  $('linkYoutube').value = serverConfig.socials.youtube || '';
+  render();
+} catch (err) {
+  $('adminMessage').textContent = err.message;
+}
 };
 $('saveSocials').onclick=async()=>{
  const socials={telegram:$('linkTelegram').value.trim(),vk:$('linkVk').value.trim(),youtube:$('linkYoutube').value.trim()};
