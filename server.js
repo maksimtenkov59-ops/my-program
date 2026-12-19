@@ -27,6 +27,9 @@ app.use(session({
   }
 }));
 
+let boundAdminIp = null;
+const loginAttempts = new Map();
+
 function clientIp(req) {
   let ip = String(req.ip || req.socket.remoteAddress || '').trim();
   if (ip.startsWith('::ffff:')) ip = ip.slice(7);
@@ -36,15 +39,29 @@ function clientIp(req) {
 
 function allowedIp(req) {
   const ip = clientIp(req);
-
   const envList = String(process.env.ADMIN_IP || '')
     .split(',')
     .map(x => x.trim())
     .filter(Boolean)
-    .map(x => x.startsWith('::ffff:') ? x.slice(7) : x);
+    .map(x => x.startsWith('::ffff:') ? x.slice(7) : (x === '::1' ? '127.0.0.1' : x));
 
-  return envList.length > 0 && envList.includes(ip);
+  if (envList.length > 0) {
+    return envList.includes(ip);
+  }
+  if (boundAdminIp) {
+    return boundAdminIp === ip;
+  }
+  return true;
 }
+
+function getAttemptInfo(ip) {
+  const info = loginAttempts.get(ip) || { count: 0, lockUntil: 0, lockMultiplier: 1 };
+  if (info.lockUntil && Date.now() >= info.lockUntil) {
+    info.lockUntil = 0;
+    info.count = 0;
+    loginAttempts.set(ip, info);
+  }
+  return info;
 }
 
 function readConfig() {
@@ -73,19 +90,6 @@ app.get('/api/config', (req, res) => {
   });
 });
 
-const loginAttempts = new Map();
-
-function getAttemptInfo(ip) {
-  const info = loginAttempts.get(ip) || { count: 0, lockUntil: 0, lockMultiplier: 1 };
-  if (info.lockUntil && Date.now() >= info.lockUntil) {
-    info.lockUntil = 0;
-    info.count = 0;
-    loginAttempts.set(ip, info);
-  }
-  return info;
-}
-
-// Шаг 1: проверка доступа по IP и статуса блокировки перед показом формы пароля
 app.get('/api/admin/access', (req, res) => {
   const ip = clientIp(req);
   if (!allowedIp(req)) {
@@ -114,7 +118,6 @@ app.get('/api/admin/access', (req, res) => {
   });
 });
 
-// Шаг 2: проверка пароля, защита от подбора (3 попытки -> блок на 10+ мин) и привязка IP
 app.post('/api/admin/login', (req, res) => {
   const ip = clientIp(req);
   if (!allowedIp(req)) {
@@ -138,7 +141,7 @@ app.post('/api/admin/login', (req, res) => {
       info.lockMultiplier *= 2;
       loginAttempts.set(ip, info);
       return res.status(429).json({
-        error: `3 неверные попытки. Вход заблокирован на ${lockMinutes} мин.`
+        error: `3 неверные попытки. Вход заблокирован на 15 сек. (тест).`
       });
     }
     loginAttempts.set(ip, info);
@@ -148,7 +151,6 @@ app.post('/api/admin/login', (req, res) => {
     });
   }
 
-  // Успешный вход: сбрасываем счётчик ошибок и привязываем IP
   loginAttempts.delete(ip);
   if (!process.env.ADMIN_IP) {
     boundAdminIp = ip;
