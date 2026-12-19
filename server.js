@@ -1,3 +1,4 @@
+
 require('dotenv').config();
 const express = require('express');
 const session = require('express-session');
@@ -9,7 +10,7 @@ const PORT = process.env.PORT || 3000;
 const CONFIG = path.join(__dirname, 'site-config.json');
 
 if (!process.env.ADMIN_PASSWORD || !process.env.SESSION_SECRET) {
-  console.error('Укажи ADMIN_PASSWORD и SESSION_SECRET в .env или переменных окружения.');
+  console.error('Укажи ADMIN_PASSWORD и SESSION_SECRET в переменных окружения.');
   process.exit(1);
 }
 
@@ -55,12 +56,18 @@ function allowedIp(req) {
 }
 
 function getAttemptInfo(ip) {
-  const info = loginAttempts.get(ip) || { count: 0, lockUntil: 0, lockMultiplier: 1 };
+  const info = loginAttempts.get(ip) || {
+    count: 0,
+    lockUntil: 0,
+    lockLevel: 0
+  };
+
   if (info.lockUntil && Date.now() >= info.lockUntil) {
     info.lockUntil = 0;
     info.count = 0;
-    loginAttempts.set(ip, info);
   }
+
+  loginAttempts.set(ip, info);
   return info;
 }
 
@@ -92,6 +99,7 @@ app.get('/api/config', (req, res) => {
 
 app.get('/api/admin/access', (req, res) => {
   const ip = clientIp(req);
+
   if (!allowedIp(req)) {
     return res.status(403).json({
       ok: false,
@@ -100,16 +108,19 @@ app.get('/api/admin/access', (req, res) => {
       message: `Доступ запрещён для IP ${ip}.`
     });
   }
+
   const info = getAttemptInfo(ip);
+
   if (info.lockUntil > Date.now()) {
-    const minsLeft = Math.ceil((info.lockUntil - Date.now()) / 60000);
+    const secondsLeft = Math.ceil((info.lockUntil - Date.now()) / 1000);
     return res.status(429).json({
       ok: false,
       allowed: false,
       ip,
-      message: `Слишком много неверных попыток. Повторите через ${minsLeft} мин.`
+      message: `Слишком много неверных попыток. Повторите через ${secondsLeft} сек.`
     });
   }
+
   return res.json({
     ok: true,
     allowed: true,
@@ -120,41 +131,57 @@ app.get('/api/admin/access', (req, res) => {
 
 app.post('/api/admin/login', (req, res) => {
   const ip = clientIp(req);
+
   if (!allowedIp(req)) {
     return res.status(403).json({ error: 'IP_NOT_ALLOWED' });
   }
 
   const info = getAttemptInfo(ip);
+
   if (info.lockUntil > Date.now()) {
-    const minsLeft = Math.ceil((info.lockUntil - Date.now()) / 60000);
+    const secondsLeft = Math.ceil((info.lockUntil - Date.now()) / 1000);
     return res.status(429).json({
-      error: `Доступ заблокирован на ${minsLeft} мин. из-за неверных попыток.`
+      error: `Доступ заблокирован. Повторите через ${secondsLeft} сек.`
     });
   }
 
   const p = String((req.body && req.body.password) || '');
+
   if (p !== process.env.ADMIN_PASSWORD) {
     info.count += 1;
-    if (info.count >= 3) {
-      const lockMinutes = 0.25 * info.lockMultiplier;
+
+    if (info.count >= 5) {
+      const lockTimes = [1, 5, 15, 30, 60];
+      const lockMinutes = lockTimes[
+        Math.min(info.lockLevel, lockTimes.length - 1)
+      ];
+
       info.lockUntil = Date.now() + lockMinutes * 60 * 1000;
-      info.lockMultiplier *= 2;
+      info.lockLevel += 1;
+      info.count = 0;
+
       loginAttempts.set(ip, info);
+
       return res.status(429).json({
-        error: `3 неверные попытки. Вход заблокирован на 15 сек. (тест).`
+        error: `5 неверных попыток. Вход заблокирован на ${lockMinutes} мин.`
       });
     }
+
     loginAttempts.set(ip, info);
-    const left = 3 - info.count;
+
+    const left = 5 - info.count;
+
     return res.status(401).json({
       error: `Неверный пароль. Осталось попыток: ${left}`
     });
   }
 
   loginAttempts.delete(ip);
+
   if (!process.env.ADMIN_IP) {
     boundAdminIp = ip;
   }
+
   req.session.admin = true;
   return res.json({ ok: true, ip });
 });
@@ -167,13 +194,17 @@ app.post('/api/admin/socials', admin, (req, res) => {
   const c = readConfig();
   const input = (req.body && req.body.socials) || {};
   const clean = {};
+
   for (const k of ['telegram', 'vk', 'youtube']) {
     const v = String(input[k] || '').trim();
+
     if (v && !/^https?:\/\//i.test(v)) {
       return res.status(400).json({ error: `Invalid URL for ${k}` });
     }
+
     clean[k] = v;
   }
+
   c.socials = clean;
   writeConfig(c);
   res.json({ ok: true, socials: c.socials });
@@ -183,17 +214,23 @@ app.post('/api/admin/names', admin, (req, res) => {
   const c = readConfig();
   const key = String((req.body && req.body.key) || '');
   const name = String((req.body && req.body.name) || '').trim();
+
   if (!/^(acc|skin):[\w-]{1,24}$/.test(key) || name.length > 80) {
     return res.status(400).json({ error: 'Invalid name payload' });
   }
+
   c.names = c.names || {};
+
   if (name) c.names[key] = name;
   else delete c.names[key];
+
   writeConfig(c);
   res.json({ ok: true, names: c.names });
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
-app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
 
 app.listen(PORT, () => console.log(`RADMIR VISUAL listening on ${PORT}`));
